@@ -25,6 +25,47 @@ describe('song line chord spacing', () => {
   });
 });
 
+describe('song lyric indentation', () => {
+  function renderLine(lyrics: string, showMusic: boolean) {
+    const song = parseChordPro(`{title: Example}
+{start_of_chorus: C1}
+{x_indent: 1}
+{x_bass: 3:F}
+${lyrics}
+{end_of_chorus}`);
+    return renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(SongBody, {
+          song,
+          options: { showChords: showMusic, showBass: showMusic, transpose: 0, capo: 0 },
+        }),
+      ),
+    );
+  }
+
+  it('keeps section and explicit line indents while removing padding typed before the lyric', () => {
+    const html = renderLine('        [Am]A new song', false);
+    expect(html).toContain('ml-[1.3em]');
+    expect(html).toContain('padding-inline-start:1.5em');
+    expect(html).not.toContain('>        </span>');
+  });
+
+  it('keeps visible pickup notes outside the wrapping lyric row and preserves anchors in words', () => {
+    const html = renderLine(' [D]       [Am]A new song', true);
+    expect(html).toMatch(/flex flex-wrap items-start"[^>]*>.*>D<.*>F<.*data-song-line-height=/);
+    expect(html).toMatch(/>Am<\/span><span[^>]*>A <\/span>/);
+  });
+
+  it('removes the pickup space when its musical layers are hidden', () => {
+    const html = renderLine(' [D]       [Am]A new song', false);
+    expect(html).not.toContain('flex flex-wrap items-start');
+    expect(html).not.toContain('>        </span>');
+    expect(html).toContain('>A </span>');
+  });
+});
+
 describe('song cue blocks', () => {
   it('gives every cue type its own colour in the full style', () => {
     const appearances = ['Intro', 'Instrumental', 'Solo', 'Note', 'Bridge'].map((type) =>

@@ -83,7 +83,7 @@ function chunksOf(
   options: RenderOptions,
   semitones: number,
   targetKey: string | null,
-): Chunk[] {
+): { pickup: Chunk | null; chunks: Chunk[] } {
   const render = (raw: string): string => {
     let token = parseChord(raw);
     token = transposeChord(token, semitones, targetKey);
@@ -114,9 +114,12 @@ function chunksOf(
   const positions = [...anchors.keys()].sort((a, b) => a - b);
 
   const chunks: Chunk[] = [];
-  // Each token is a word with its trailing spaces, or a run of leading spaces.
-  for (const match of line.text.matchAll(/\S+\s*|\s+/g)) {
-    const from = match.index;
+  let pickup: Chunk | null = null;
+  const lyricStart = line.text.length - line.text.trimStart().length;
+  // Skip leading spaces unless a visible chord or bass note is anchored there.
+  const start = Math.min(lyricStart, positions[0] ?? lyricStart);
+  for (const match of line.text.slice(start).matchAll(/\S+\s*|\s+/g)) {
+    const from = start + match.index;
     const to = from + match[0].length;
     const inside = positions.filter((p) => p >= from && p < to);
     const parts: Chunk = [];
@@ -129,7 +132,8 @@ function chunksOf(
       const anchor = anchors.get(at)!;
       parts.push({ chord: anchor.chord, bass: anchor.bass, text: line.text.slice(at, next) });
     });
-    chunks.push(parts);
+    if (to === lyricStart && lyricStart < line.text.length) pickup = parts;
+    else chunks.push(parts);
   }
 
   // A chord placed past the end of the text — "play this here" at the line's close.
@@ -138,8 +142,8 @@ function chunksOf(
     chunks.push([{ chord: anchor.chord, bass: anchor.bass, text: '' }]);
   }
 
-  if (chunks.length === 0) chunks.push([{ chord: null, bass: null, text: line.text }]);
-  return chunks;
+  if (chunks.length === 0) chunks.push([{ chord: null, bass: null, text: '' }]);
+  return { pickup, chunks };
 }
 
 export function singerInk(
@@ -172,12 +176,12 @@ function LineView({
 }) {
   const { singerName } = useT();
   const singer = line.singers ?? singers;
-  const chunks = useMemo(
+  const { pickup, chunks } = useMemo(
     () => chunksOf(line, options, semitones, targetKey),
     [line, options, semitones, targetKey],
   );
 
-  if (line.text === '' && line.chords.length === 0 && line.bass.length === 0) {
+  if (!line.text.trim() && line.chords.length === 0 && line.bass.length === 0) {
     return <div style={{ height: '0.6em' }} />;
   }
 
@@ -186,43 +190,55 @@ function LineView({
   const minimumHeight =
     fontScale * (lineHeight + (showChordRow ? CHORD_FONT_SCALE * CHORD_LINE_HEIGHT : 0));
 
-  return (
+  const renderChunk = (chunk: Chunk, key: number | 'pickup') => (
+    <span key={key} className="flex items-end">
+      {chunk.map((part, i) => (
+        <span key={i} className="whitespace-pre">
+          {showChordRow && (
+            <span
+              data-song-font-scale={fontScale * CHORD_FONT_SCALE}
+              className="block font-semibold reading-chord-ink"
+              style={{ fontSize: `${CHORD_FONT_SCALE}em`, lineHeight: CHORD_LINE_HEIGHT }}
+            >
+              {part.chord ?? ' '}
+              {part.bass && (
+                <span className="ml-1 text-[color:var(--reading-bass,var(--color-bass))]">
+                  {part.bass}
+                </span>
+              )}
+            </span>
+          )}
+          <span data-song-font-scale={fontScale} className="block" style={{ lineHeight }}>
+            {part.text}
+          </span>
+        </span>
+      ))}
+    </span>
+  );
+
+  const lineStyle = {
+    paddingInlineStart: `${(line.indent ?? 0) * 1.5}em`,
+    color: singerInk(singer, line.color),
+  };
+  const words = (
     <div
-      className="flex flex-wrap items-end"
+      className="flex flex-1 flex-wrap items-end"
       data-song-line-height={line.text.trim() ? minimumHeight : undefined}
-      style={{
-        paddingLeft: `${(line.indent ?? 0) * 1.5}em`,
-        color: singerInk(singer, line.color),
-      }}
+      style={pickup ? undefined : lineStyle}
     >
       {(singer === 'Women' || singer === 'Men') && (
         <span className="sr-only">{singerName(singer)}. </span>
       )}
-      {chunks.map((chunk, c) => (
-        <span key={c} className="flex items-end">
-          {chunk.map((part, i) => (
-            <span key={i} className="whitespace-pre">
-              {showChordRow && (
-                <span
-                  data-song-font-scale={fontScale * CHORD_FONT_SCALE}
-                  className="block font-semibold reading-chord-ink"
-                  style={{ fontSize: `${CHORD_FONT_SCALE}em`, lineHeight: CHORD_LINE_HEIGHT }}
-                >
-                  {part.chord ?? ' '}
-                  {part.bass && (
-                    <span className="ml-1 text-[color:var(--reading-bass,var(--color-bass))]">
-                      {part.bass}
-                    </span>
-                  )}
-                </span>
-              )}
-              <span data-song-font-scale={fontScale} className="block" style={{ lineHeight }}>
-                {part.text}
-              </span>
-            </span>
-          ))}
-        </span>
-      ))}
+      {chunks.map(renderChunk)}
+    </div>
+  );
+
+  if (!pickup) return words;
+  // Give pickup chords their own space so all rows of lyric share one left edge.
+  return (
+    <div className="flex flex-wrap items-start" style={lineStyle}>
+      {renderChunk(pickup, 'pickup')}
+      {words}
     </div>
   );
 }
