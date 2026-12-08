@@ -137,6 +137,7 @@ export function StagePage() {
 
   const readingColors = layerReadingColors(prefs.readingColors, stage.readingColors);
   const fit = useFitToScreen(container, content, {
+    keepVisibleWhileRefitting: true,
     song: state.output === 'cleared' ? null : song,
     overflowNotice,
     preferredFontPx: STAGE_PREFERRED_FONT,

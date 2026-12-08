@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useBlocker, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { importPlainText, looksLikeStructuredSongText } from '@worship/importers';
 import {
@@ -19,6 +19,7 @@ import {
   updateBlock,
   updateLine,
   type BlockType,
+  type CueStyle,
   type Singers,
   type Song,
 } from '@worship/core';
@@ -30,6 +31,7 @@ import { confirmAction } from '../lib/confirm.js';
 import { usePrefs } from '../lib/settings.js';
 import { newSongDraft } from '../lib/newSong.js';
 import { cueAppearance } from '../lib/cueAppearance.js';
+import { readingSectionStyle } from '../lib/readingColors.js';
 import { LineEditor } from '../components/LineEditor.js';
 import { SongBody } from '../components/SongBody.js';
 import { HeaderActions, HeaderTitle, useHeader } from '../components/header-slots.js';
@@ -54,8 +56,6 @@ const TYPE_KEYS: Record<string, BlockType> = {
   F8: 'Bridge',
 };
 
-/** The same four the reading view tints — a cue is not a verse, in either place. */
-const CUE_TYPES = new Set<BlockType>(['Intro', 'Instrumental', 'Solo', 'Note']);
 const MAIN_LOCATION = 'Main';
 const NEW_LOCATION = '__new_location__';
 
@@ -68,9 +68,14 @@ function sortLocations(locations: string[]): string[] {
   ];
 }
 
-function cueEditorStyle(type: BlockType): CSSProperties | undefined {
+function editorSectionStyle(type: BlockType, mode: CueStyle) {
   const cue = cueAppearance(type);
-  return cue ? { borderLeftColor: cue.border, backgroundColor: cue.background } : undefined;
+  return {
+    ...readingSectionStyle(type, mode, cue),
+    ...(mode !== 'minimal' && {
+      borderLeftWidth: `calc(2px * var(--reading-${type}-panel, ${cue ? 1 : 0}))`,
+    }),
+  };
 }
 
 /**
@@ -304,7 +309,10 @@ export function EditPage() {
       </HeaderActions>
 
       <div className="flex min-h-0 flex-1">
-        <div id="main" className="scroll-slim min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-4">
+        <div
+          id="main"
+          className="reading-surface scroll-slim min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-4"
+        >
           {/*
             No narrow measure and no centring.
             
@@ -340,10 +348,8 @@ export function EditPage() {
             {current.blocks.map((block, blockIndex) => (
               <section
                 key={block.id}
-                className={`group/block mb-4 rounded-lg border border-transparent px-3 py-2 transition-colors hover:border-(--color-line) ${
-                  CUE_TYPES.has(block.type) ? 'border-l-2' : ''
-                }`}
-                style={cueEditorStyle(block.type)}
+                className="group/block mb-4 rounded-lg border border-transparent px-3 py-2 transition-colors hover:border-(--color-line)"
+                style={editorSectionStyle(block.type, prefs.cueStyle)}
                 onKeyDown={(event) => {
                   const type = TYPE_KEYS[event.key];
                   if (type) {

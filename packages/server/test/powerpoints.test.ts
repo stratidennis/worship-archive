@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -66,26 +67,33 @@ describe('PowerPoint names and matching', () => {
     expect(generatedPowerPointName(value)).toBe('Splendoare de-mparat — Ce mare esti Tu.pptx');
   });
 
-  it('finds an existing presentation recursively by its first lyric', () => {
+  it('finds an existing presentation recursively by its first lyric', async () => {
     const nested = join(dir, '2026', 'Sunday');
     mkdirSync(nested, { recursive: true });
     writeFileSync(join(nested, 'Splendoare de-mparat.pptx'), 'existing');
     const value = song([{ type: 'Verse', lines: ['Splendoare de-mpărat'] }]);
-    const result = findPowerPoints(dir, [value]).results[0]!;
+    const result = (await findPowerPoints(dir, [value])).results[0]!;
     expect(result.status).toBe('found');
     expect(result.file?.relativePath).toContain(join('2026', 'Sunday'));
   });
 
   it.each(["Ceru'ntreg a plans.pptx", 'Ceruntreg a plans.pptx', 'Ceru-ntreg a plans.pptx'])(
     'finds contracted Romanian first lyrics: %s',
-    (name) => {
+    async (name) => {
       writeFileSync(join(dir, name), 'existing');
       const value = song([{ type: 'Verse', lines: ['Ceru-ntreg a plâns'] }], 'La cruce');
-      expect(findPowerPoints(dir, [value]).results[0]!.file?.name).toBe(name);
+      expect((await findPowerPoints(dir, [value])).results[0]!.file?.name).toBe(name);
     },
   );
 
-  it('finds the source opening lyric even when a reviewed set starts with another verse', () => {
+  it('matches a joined contraction in a longer filename', async () => {
+    const name = 'Ceruntreg a plans - versuri pentru duminică.pptx';
+    writeFileSync(join(dir, name), 'existing');
+    const value = song([{ type: 'Verse', lines: ['Ceru-ntreg a plâns'] }], 'La cruce');
+    expect((await findPowerPoints(dir, [value])).results[0]!.file?.name).toBe(name);
+  });
+
+  it('finds the source opening lyric even when a reviewed set starts with another verse', async () => {
     writeFileSync(join(dir, 'Ceru-ntreg a plans.pptx'), 'existing');
     const value = song(
       [
@@ -96,10 +104,10 @@ describe('PowerPoint names and matching', () => {
     );
     value.arrangement = [value.blocks[1]!.id];
     value.arrangementSource = 'reviewed';
-    expect(findPowerPoints(dir, [value]).results[0]!.status).toBe('found');
+    expect((await findPowerPoints(dir, [value])).results[0]!.status).toBe('found');
   });
 
-  it('finds Ceru-ntreg a plans after a leading intro instruction', () => {
+  it('finds Ceru-ntreg a plans after a leading intro instruction', async () => {
     writeFileSync(join(dir, 'Ceru-ntreg a plans.pptx'), 'existing');
     const value = song(
       [
@@ -108,23 +116,82 @@ describe('PowerPoint names and matching', () => {
       ],
       'La cruce',
     );
-    expect(findPowerPoints(dir, [value]).results[0]!.file?.name).toBe(
+    expect((await findPowerPoints(dir, [value])).results[0]!.file?.name).toBe(
       'Ceru-ntreg a plans.pptx',
     );
   });
 
-  it('does not match unrelated short filenames just because their letters occur in a lyric', () => {
-    writeFileSync(join(dir, 'A.pptx'), 'unrelated');
-    const value = song([{ type: 'Verse', lines: ['Ceru-ntreg a plâns'] }], 'La cruce');
-    expect(findPowerPoints(dir, [value]).results[0]!.status).toBe('missing');
+  it('checks a chorus filename when neither the title nor opening verse matches', async () => {
+    writeFileSync(join(dir, 'Cântăm de bucurie.ppsx'), 'existing');
+    const value = song([
+      { type: 'Verse', lines: ['Splendoare de-mpărat'] },
+      { type: 'Chorus', lines: ['Cântăm de bucurie'] },
+    ]);
+    expect((await findPowerPoints(dir, [value])).results[0]!.file?.name).toBe(
+      'Cântăm de bucurie.ppsx',
+    );
   });
 
-  it('finds an ODP presentation and matches its title without the extension', () => {
+  it('uses the opening lyric to disambiguate duplicate title filenames', async () => {
+    const value = song([{ type: 'Verse', lines: ['Splendoare de-mpărat'] }]);
+    const other = song([{ type: 'Verse', lines: ['An entirely different song'] }]);
+    for (const [folder, deck] of [
+      ['Old', other],
+      ['Sunday', value],
+    ] as const) {
+      mkdirSync(join(dir, folder));
+      const generated = await createPowerPoint(join(dir, folder), deck);
+      renameSync(join(dir, folder, generated.name), join(dir, folder, `${value.title}.pptx`));
+    }
+    expect((await findPowerPoints(dir, [value])).results[0]!.file?.relativePath).toBe(
+      join('Sunday', `${value.title}.pptx`),
+    );
+  });
+
+  it('identifies an opaque filename from slide lyrics', async () => {
+    const value = song([{ type: 'Verse', lines: ['Splendoare de-mpărat'] }]);
+    const generated = await createPowerPoint(dir, value);
+    writeFileSync(join(dir, 'Track 007.pptx'), readFileSync(join(dir, generated.name)));
+    rmSync(join(dir, generated.name));
+    expect((await findPowerPoints(dir, [value])).results[0]!.file?.name).toBe('Track 007.pptx');
+  });
+
+  it('offers a close spelling for review when there is no confirming lyric', async () => {
+    const name = 'Splendoare de-mprat.pptx';
+    writeFileSync(join(dir, name), 'unreadable deck');
+    const value = song([{ type: 'Verse', lines: ['Splendoare de-mpărat'] }]);
+    expect((await findPowerPoints(dir, [value])).results[0]).toMatchObject({
+      status: 'missing',
+      file: null,
+      suggestion: { name },
+    });
+  });
+
+  it('offers ambiguous decks for review without treating them as confirmed', async () => {
+    for (const folder of ['Archive', 'Current']) {
+      mkdirSync(join(dir, folder));
+      writeFileSync(join(dir, folder, 'Ce mare esti Tu.ppt'), 'legacy deck');
+    }
+    const result = (await findPowerPoints(dir, [song([])])).results[0]!;
+    expect(result).toMatchObject({
+      status: 'missing',
+      file: null,
+      suggestion: { relativePath: join('Archive', 'Ce mare esti Tu.ppt') },
+    });
+  });
+
+  it('does not match unrelated short filenames just because their letters occur in a lyric', async () => {
+    writeFileSync(join(dir, 'A.pptx'), 'unrelated');
+    const value = song([{ type: 'Verse', lines: ['Ceru-ntreg a plâns'] }], 'La cruce');
+    expect((await findPowerPoints(dir, [value])).results[0]!.status).toBe('missing');
+  });
+
+  it('finds an ODP presentation and matches its title without the extension', async () => {
     const nested = join(dir, 'OpenDocument');
     mkdirSync(nested);
     writeFileSync(join(nested, 'Ce mare esti Tu.ODP'), 'existing');
     const value = song([{ type: 'Verse', lines: ['Splendoare de-mpărat'] }]);
-    const result = findPowerPoints(dir, [value]).results[0]!;
+    const result = (await findPowerPoints(dir, [value])).results[0]!;
     expect(result.status).toBe('found');
     expect(result.file?.relativePath).toBe(join('OpenDocument', 'Ce mare esti Tu.ODP'));
   });
@@ -218,7 +285,7 @@ describe('PowerPoint generation', () => {
       { type: 'Verse', lines: ['Keep these sung lyrics :/'] },
       { type: 'Note', lines: ['Repeat chorus if there is time'] },
     ]);
-    const issues = findPowerPoints(dir, [value]).results[0]!.arrangementIssues;
+    const issues = (await findPowerPoints(dir, [value])).results[0]!.arrangementIssues;
     expect(issues).toEqual([
       'Review ambiguous instruction: Repeat chorus if there is time',
       'V1: unmatched or unsupported lyric repeat; review the source',
@@ -394,6 +461,17 @@ it('carries reviewed set orders through the desktop HTTP API without saving them
       texts.push([...xml.matchAll(/<a:t>(.*?)<\/a:t>/g)].map((m) => m[1]).join('\n'));
     }
     expect(texts).toEqual(['Chorus lyric', 'Verse lyric']);
+    renameSync(join(dir, 'decks', file), join(dir, 'decks', 'Track 007.pptx'));
+    const found = await app.inject({
+      method: 'POST',
+      url: '/api/powerpoints/find',
+      payload: { songIds: [value.id], arrangements: { [value.id]: order } },
+    });
+    expect(found.statusCode).toBe(200);
+    expect(found.json().results[0]).toMatchObject({
+      status: 'found',
+      file: { relativePath: 'Track 007.pptx' },
+    });
     expect(library.get(value.id)).toEqual(original);
     const invalid = await app.inject({
       method: 'POST',

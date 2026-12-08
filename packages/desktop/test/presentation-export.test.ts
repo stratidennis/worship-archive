@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile, symlink } from 'node:fs/promises';
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+  symlink,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Dialog } from 'electron';
@@ -58,6 +67,16 @@ it('cancels without generating or writing and suggests safe PPTX names', async (
   expect(generatedPowerPointName(reserved)).toBe('_CON.pptx');
 });
 
+it('makes the configured destination available to the first Save As dialog', async () => {
+  await rm(root, { recursive: true });
+  save.mockImplementation(async ({ defaultPath }) => {
+    expect(defaultPath).toBe(join(root, generatedPowerPointName(song())));
+    expect((await stat(root)).isDirectory()).toBe(true);
+    return { canceled: true };
+  });
+  await run();
+});
+
 it('saves a complete shared-generator package inside the folder', async () => {
   save.mockResolvedValue({ canceled: false, filePath: join(root, 'song.pptx') });
   expect(await run()).toEqual({
@@ -100,6 +119,21 @@ it.each([0, 1, 2])(
     }
   },
 );
+
+it('remembers the last Save As folder across regeneration and cancellation', async () => {
+  save.mockResolvedValueOnce({ canceled: false, filePath: join(outside, 'first.pptx') });
+  message.mockResolvedValueOnce({ response: 0 });
+  await run();
+  await writeFile(join(root, 'existing.pptx'), 'old');
+  message.mockResolvedValueOnce({ response: 1 });
+  await run('regenerate', 'existing.pptx');
+  save.mockResolvedValue({ canceled: true });
+  await run();
+  await run();
+  for (const [options] of save.mock.calls.slice(-2)) {
+    expect(options.defaultPath).toBe(join(outside, generatedPowerPointName(song())));
+  }
+});
 
 it('recognizes symlinked external destinations', async () => {
   await symlink(

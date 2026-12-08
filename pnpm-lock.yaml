@@ -94,6 +94,9 @@ importers:
       '@worship/importers':
         specifier: workspace:*
         version: link:../importers
+      '@xmldom/xmldom':
+        specifier: ^0.8.15
+        version: 0.8.15
       better-sqlite3:
         specifier: ^12.4.1
         version: 12.11.1

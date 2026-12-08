@@ -56,6 +56,7 @@ export interface PowerPointSongResult {
   firstLine: string | null;
   status: 'found' | 'missing';
   file: PowerPointFile | null;
+  suggestion?: PowerPointFile;
   error?: string | undefined;
   arrangementIssues?: string[];
 }

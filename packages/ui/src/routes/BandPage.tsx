@@ -303,6 +303,7 @@ export function BandPage() {
   }, []);
 
   const fit = useFitToScreen(container, content, {
+    keepVisibleWhileRefitting: true,
     song: viewing?.song,
     minFontPx: prefs.minFontPx,
     maxFittedFontPx: prefs.maxFontPx,

@@ -1,6 +1,6 @@
 import type { Dialog } from 'electron';
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Song } from '@worship/core';
 import {
@@ -68,11 +68,17 @@ export async function exportPresentation(
     }
   }
   let start = resolve(root);
-  try {
-    const remembered = await readFile(memoryFile, 'utf8');
-    if (statSync(remembered).isDirectory()) start = remembered;
-  } catch {
-    /* No valid remembered export folder yet. */
+  if (!destination) {
+    try {
+      const remembered = await readFile(memoryFile, 'utf8');
+      if (isAbsolute(remembered) && statSync(remembered).isDirectory()) start = remembered;
+    } catch {
+      // The configured folder is the default until a Save As destination is chosen.
+    }
+    if (start === resolve(root)) {
+      // Native pickers fall back to Downloads when the suggested directory is absent.
+      await mkdir(start, { recursive: true }).catch(() => undefined);
+    }
   }
   while (!destination) {
     const selected = await dialog.showSaveDialog({
@@ -115,10 +121,16 @@ export async function exportPresentation(
     }
     destination = chosen;
     replace = approvedReplacement;
+    // The user explicitly chose this folder. Keep it even if writing the deck fails,
+    // so they can retry without navigating back, or save the next song there.
+    await mkdir(dirname(memoryFile), { recursive: true })
+      .then(() => writeFile(memoryFile, dirname(chosen), 'utf8'))
+      .catch((error: unknown) =>
+        console.warn('Could not remember presentation export folder:', error),
+      );
   }
   const data = await generatePowerPoint(song, options);
   await writePresentation(destination, data, replace);
-  await writeFile(memoryFile, dirname(destination), 'utf8').catch(() => {});
   return insidePresentationFolder(root, destination)
     ? {
         status: 'saved',

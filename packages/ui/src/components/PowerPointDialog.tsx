@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Song } from '@worship/core';
-import type { PowerPointReport } from '../lib/api.js';
+import type { PowerPointFile, PowerPointReport } from '../lib/api.js';
 import { presentationApi as api, type PresentationOptions } from '../lib/presentationApi.js';
 import { supportsPresentations } from '../lib/presentationCapabilities.js';
 import { clientDesktop } from '../lib/clientDesktop.js';
@@ -162,14 +162,8 @@ export function PowerPointDialog({
     }
   };
 
-  const open = async (selected: typeof found): Promise<void> => {
-    const files = [
-      ...new Map(
-        selected.flatMap((result) =>
-          result.file ? [[result.file.relativePath, result.file] as const] : [],
-        ),
-      ).values(),
-    ];
+  const open = async (selected: PowerPointFile[]): Promise<void> => {
+    const files = [...new Map(selected.map((file) => [file.relativePath, file])).values()];
     if (files.length === 0) return;
     setBusy(true);
     setError(null);
@@ -264,7 +258,10 @@ export function PowerPointDialog({
                   <div className="min-w-0 flex-1 basis-40">
                     <p className="font-medium">{result.title}</p>
                     <p className="break-all text-xs text-(--color-muted)">
-                      {result.file?.relativePath ?? t('powerpoint.missing')}
+                      {result.file?.relativePath ??
+                        (result.suggestion
+                          ? t('powerpoint.suggestion', { path: result.suggestion.relativePath })
+                          : t('powerpoint.missing'))}
                     </p>
                     {!!result.arrangementIssues?.length && (
                       <div className="mt-1 break-words text-sm">
@@ -311,16 +308,17 @@ export function PowerPointDialog({
                         )}
                       </>
                     )}
-                    {result.status === 'found' ? (
+                    {(result.file || result.suggestion) && (
                       <Button
                         size="sm"
                         className="shrink-0"
                         disabled={busy}
-                        onClick={() => void open([result])}
+                        onClick={() => void open([(result.file ?? result.suggestion)!])}
                       >
                         {desktop() || band ? t('powerpoint.open') : t('powerpoint.download')}
                       </Button>
-                    ) : (
+                    )}
+                    {result.status === 'missing' && (
                       <Button
                         size="sm"
                         className="shrink-0"
@@ -374,7 +372,11 @@ export function PowerPointDialog({
               </Button>
             )}
             {found.length > 0 && (
-              <Button variant="primary" disabled={busy} onClick={() => void open(found)}>
+              <Button
+                variant="primary"
+                disabled={busy}
+                onClick={() => void open(found.flatMap(({ file }) => (file ? [file] : [])))}
+              >
                 {desktop() || band ? t('powerpoint.openAll') : t('powerpoint.downloadAll')}
               </Button>
             )}

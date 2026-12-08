@@ -30,6 +30,8 @@ export interface FitOptions {
   maxFittedFontPx?: number;
   /** Identify the song and anything besides the song itself that affects layout. */
   key: string;
+  /** Preserve the last measured layout during live updates to the same song. */
+  keepVisibleWhileRefitting?: boolean;
   /** A warning beside the reader that disappears whenever the song fits. */
   overflowNotice?: RefObject<HTMLElement | null>;
 }
@@ -323,7 +325,7 @@ export function useFitToScreen(
     maxFittedFont,
     Math.max(minFont, options.preferredFontPx ?? PREFERRED_DEFAULT),
   );
-  const { key, song, overflowNotice } = options;
+  const { key, song, overflowNotice, keepVisibleWhileRefitting } = options;
   const [result, setResult] = useState<FitResult>({
     fontPx: preferredFont,
     columns: 1,
@@ -343,8 +345,11 @@ export function useFitToScreen(
     const identity = { key, song };
     const layouts = recentLayouts.current;
     const showFit = (fit: FitResult): void => {
+      const previousIdentity = fittedContent.current;
       fittedContent.current = identity;
       setResult((previous) =>
+        previousIdentity?.key === key &&
+        previousIdentity.song === song &&
         previous.fontPx === fit.fontPx &&
         previous.columns === fit.columns &&
         previous.compactSpacing === fit.compactSpacing &&
@@ -640,7 +645,13 @@ export function useFitToScreen(
       });
     };
 
-    setResult((previous) => (previous.measuring ? previous : { ...previous, measuring: true }));
+    const markMeasuring = (): void => {
+      if (!keepVisibleWhileRefitting)
+        setResult((previous) =>
+          previous.measuring ? previous : { ...previous, measuring: true },
+        );
+    };
+    markMeasuring();
     let observed = readSpace();
     schedule();
     const observer = new ResizeObserver(() => {
@@ -653,9 +664,7 @@ export function useFitToScreen(
     });
     observer.observe(container);
     const onNativeViewport = (): void => {
-      setResult((previous) =>
-        previous.measuring ? previous : { ...previous, measuring: true },
-      );
+      markMeasuring();
       schedule();
     };
     window.addEventListener(ANDROID_VIEWPORT_EVENT, onNativeViewport);
@@ -684,8 +693,11 @@ export function useFitToScreen(
     overflowNotice,
     key,
     song,
+    keepVisibleWhileRefitting,
   ]);
 
   const fitted = fittedContent.current;
-  return fitted?.key === key && fitted.song === song ? result : { ...result, measuring: true };
+  const sameLayout = fitted?.key === key && fitted.song === song;
+  const keepVisible = keepVisibleWhileRefitting && song && fitted?.song.id === song.id;
+  return sameLayout || keepVisible ? result : { ...result, measuring: true };
 }

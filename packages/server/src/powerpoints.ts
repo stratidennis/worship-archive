@@ -4,8 +4,8 @@
  * The configured folder is intentionally separate from the song library. Churches
  * often keep presentations on a shared drive with years of subfolders, and moving
  * those files into Worship Archive would make the feature far less useful. We scan the
- * whole tree, match both the song title and its first audience lyric, and expose only
- * relative paths to clients.
+ * whole tree and compare filenames and available slide text with the song title and
+ * opening lyrics. Clients receive relative paths.
  */
 
 import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs';
@@ -14,6 +14,13 @@ import type { Block, Song } from '@worship/core';
 import { firstSungLine, resolvePerformedOrder } from './performed-order.js';
 import { writePresentation } from './presentation-write.js';
 import { finishPresentationPackage } from './presentation-package.js';
+import {
+  filenameMatch,
+  matchPhrase,
+  slideContains,
+  type MatchPhrase,
+} from './presentation-match.js';
+import { readPresentationText } from './presentation-text.js';
 
 // Slide decks and presentation templates supported by PowerPoint, ONLYOFFICE,
 // Keynote, LibreOffice, or WPS. Keep this list explicit so unrelated files in
@@ -49,6 +56,7 @@ export interface PowerPointSongResult {
   firstLine: string | null;
   status: 'found' | 'missing';
   file: PowerPointFile | null;
+  suggestion?: PowerPointFile;
   error?: string;
   arrangementIssues?: string[];
 }
@@ -61,13 +69,10 @@ export interface PowerPointReport {
 /** Remove accents, punctuation and file extensions for tolerant comparisons. */
 export function comparableName(value: string): string {
   const extension = extname(value).toLocaleLowerCase('en');
-  return (PRESENTATION_EXTENSIONS.has(extension) ? value.slice(0, -extension.length) : value)
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[’'`]/g, '')
-    .replace(/[^a-zA-Z0-9]+/g, ' ')
-    .trim()
-    .toLocaleLowerCase('en-US');
+  const stem = PRESENTATION_EXTENSIONS.has(extension)
+    ? value.slice(0, -extension.length)
+    : value;
+  return matchPhrase(stem).words;
 }
 
 function audienceBlocks(song: Song): Block[] {
@@ -83,56 +88,27 @@ function audienceBlocks(song: Song): Block[] {
   });
 }
 
-/** Prefer the first verse for naming, then fall back to the first audience block. */
-export function firstAudienceLine(song: Song): string | null {
-  const blocks = audienceBlocks(song);
-  const firstVerse = blocks.find((block) => block.type === 'Verse');
-  for (const block of firstVerse ? [firstVerse, ...blocks] : blocks) {
+function firstSectionLine(blocks: Block[], type: 'Verse' | 'Chorus'): string | null {
+  for (const block of blocks) {
+    if (block.type !== type) continue;
     const line = firstSungLine(block);
     if (line) return line;
   }
   return null;
 }
 
-function tokens(value: string): Set<string> {
-  return new Set(
-    comparableName(value)
-      .split(' ')
-      .filter((token) => token.length > 1),
+/** Prefer the first sung verse, then the chorus, then any other sung section. */
+export function firstAudienceLine(song: Song): string | null {
+  return openingLine(audienceBlocks(song));
+}
+
+function openingLine(blocks: Block[]): string | null {
+  return (
+    firstSectionLine(blocks, 'Verse') ??
+    firstSectionLine(blocks, 'Chorus') ??
+    blocks.map(firstSungLine).find((line) => line !== null) ??
+    null
   );
-}
-
-function tokenScore(left: string, right: string): number {
-  const a = tokens(left);
-  const b = tokens(right);
-  if (a.size === 0 || b.size === 0) return 0;
-  let intersection = 0;
-  for (const token of a) if (b.has(token)) intersection++;
-  return (2 * intersection) / (a.size + b.size);
-}
-
-function matchScore(filename: string, candidates: string[]): number {
-  const file = comparableName(filename);
-  let score = 0;
-  for (const candidate of candidates) {
-    const wanted = comparableName(candidate);
-    if (!wanted) continue;
-    // Romanian contractions are authored with hyphens, apostrophes, or no separator.
-    // Compare exact joined phrases as well, without broad fuzzy matching.
-    if (file === wanted) score = Math.max(score, 1);
-    else if (file.replace(/ /g, '') === wanted.replace(/ /g, '')) score = Math.max(score, 0.99);
-    else if (
-      Math.min(file.length, wanted.length) >= 5 &&
-      ((' ' + file + ' ').includes(' ' + wanted + ' ') ||
-        (' ' + wanted + ' ').includes(' ' + file + ' '))
-    ) {
-      const shorter = Math.min(file.length, wanted.length);
-      const longer = Math.max(file.length, wanted.length);
-      score = Math.max(score, 0.82 + 0.16 * (shorter / longer));
-    }
-    score = Math.max(score, tokenScore(file, wanted) * 0.9);
-  }
-  return score;
 }
 
 function presentationFiles(root: string): PowerPointFile[] {
@@ -163,34 +139,121 @@ function presentationFiles(root: string): PowerPointFile[] {
   return found;
 }
 
-export function findPowerPoints(root: string, songs: Song[]): PowerPointReport {
+const CONFIDENT_MATCH = 86;
+const REVIEW_MATCH = 65;
+const CLEAR_LEAD = 5;
+
+interface PresentationCandidate {
+  file: PowerPointFile;
+  title: number;
+  score: number;
+}
+
+function sortCandidates(left: PresentationCandidate, right: PresentationCandidate): number {
+  return (
+    right.score - left.score || left.file.relativePath.localeCompare(right.file.relativePath)
+  );
+}
+
+export async function findPowerPoints(root: string, songs: Song[]): Promise<PowerPointReport> {
   const absolute = resolve(root);
-  const files = presentationFiles(absolute);
+  const files = presentationFiles(absolute).map((file) => ({
+    file,
+    name: matchPhrase(comparableName(file.name)),
+  }));
+  const filesToRead = new Set<PowerPointFile>();
+
+  const matches = songs.map((song) => {
+    const source = audienceBlocks({ ...song, arrangement: null });
+    const performed = audienceBlocks(song);
+    const phrases = (type: 'Verse' | 'Chorus'): MatchPhrase[] =>
+      [...new Set([firstSectionLine(source, type), firstSectionLine(performed, type)])]
+        .filter((line): line is string => line !== null)
+        .map(matchPhrase);
+    const verse = phrases('Verse');
+    const chorus = phrases('Chorus');
+    const firstLine = openingLine(performed);
+    const title = matchPhrase(song.title);
+    const fallback =
+      verse.length || chorus.length
+        ? []
+        : [...new Set([firstLine, openingLine(source)])]
+            .filter((line): line is string => line !== null)
+            .map(matchPhrase);
+    const generatedName = comparableName(generatedPowerPointName(song));
+
+    const ranked = files
+      .map(({ file, name }) => {
+        const titleScore = filenameMatch(name, title);
+        const lyric = Math.max(0, ...verse.map((phrase) => filenameMatch(name, phrase) - 2));
+        const refrain = Math.max(0, ...chorus.map((phrase) => filenameMatch(name, phrase) - 5));
+        const other = Math.max(0, ...fallback.map((phrase) => filenameMatch(name, phrase) - 7));
+        return {
+          file,
+          title: titleScore,
+          score:
+            name.words === generatedName ? 103 : Math.max(titleScore, lyric, refrain, other),
+        };
+      })
+      .sort(sortCandidates);
+
+    const best = ranked[0]?.score ?? 0;
+    const clear = best >= CONFIDENT_MATCH && best - (ranked[1]?.score ?? 0) >= CLEAR_LEAD;
+    // A clear filename avoids opening files. Resolve competing names with slide
+    // lyrics, or search the whole folder when filenames don't identify the song.
+    const candidates = clear
+      ? ranked.slice(0, 1)
+      : best >= CONFIDENT_MATCH
+        ? ranked.filter(({ score }) => best - score < CLEAR_LEAD)
+        : ranked;
+    if (!clear) for (const candidate of candidates) filesToRead.add(candidate.file);
+    return { song, title, firstLine, verse, chorus, candidates };
+  });
+
+  // One read per deck per report, with bounded I/O and decompression concurrency.
+  const text = new Map<PowerPointFile, MatchPhrase[]>();
+  const pending = [...filesToRead];
+  for (let i = 0; i < pending.length; i += 8) {
+    await Promise.all(
+      pending.slice(i, i + 8).map(async (file) => {
+        const slides = await readPresentationText(join(absolute, file.relativePath));
+        if (slides.length) text.set(file, slides.map(matchPhrase));
+      }),
+    );
+  }
+
   return {
     folder: absolute,
-    results: songs.map((song) => {
-      const firstLine = firstAudienceLine(song);
-      // A set can start at a later verse. File discovery must still recognise the
-      // library song's original opening lyric, independently of its performed order.
-      const sourceFirstLine = firstAudienceLine({ ...song, arrangement: null });
-      const candidates = [
-        song.title,
-        ...[firstLine, sourceFirstLine].filter((line): line is string => !!line),
-      ];
-      const ranked = files
-        .map((file) => ({ file, score: matchScore(file.name, candidates) }))
-        .sort((a, b) => b.score - a.score || a.file.name.localeCompare(b.file.name));
-      // A score of .72 requires most meaningful words to agree, while still allowing
-      // additions such as "lyrics", a key name, or the combined generated filename.
-      const match =
-        ranked[0]?.score !== undefined && ranked[0].score >= 0.72 ? ranked[0].file : null;
+    results: matches.map(({ song, title, firstLine, verse, chorus, candidates }) => {
+      const ranked = candidates
+        .map((candidate) => {
+          const slides = text.get(candidate.file) ?? [];
+          const verseMatches = verse.some((phrase) => slideContains(slides, phrase));
+          const chorusMatches = chorus.some((phrase) => slideContains(slides, phrase));
+          const titleMatches = slideContains(slides, title);
+          const corroborated =
+            candidate.title >= CONFIDENT_MATCH && (verseMatches || chorusMatches);
+          return {
+            ...candidate,
+            score:
+              Math.max(
+                candidate.score,
+                verseMatches ? 97 : chorusMatches ? 92 : titleMatches ? 84 : 0,
+              ) + (corroborated ? 6 : 0),
+          };
+        })
+        .sort(sortCandidates);
+      const best = ranked[0];
+      const confirmed =
+        best && best.score >= CONFIDENT_MATCH && best.score - (ranked[1]?.score ?? 0) >= 2;
       const { issues } = resolvePerformedOrder(song);
       return {
         songId: song.id,
         title: song.title,
         firstLine,
-        status: match ? 'found' : 'missing',
-        file: match,
+        status: confirmed ? 'found' : 'missing',
+        file: confirmed ? best.file : null,
+        ...(!confirmed && best && best.score >= REVIEW_MATCH && { suggestion: best.file }),
         ...(issues.length ? { arrangementIssues: issues } : {}),
       };
     }),
@@ -393,7 +456,7 @@ export async function createMissingPowerPoints(
   songs: Song[],
   options: PresentationOptions = {},
 ): Promise<PowerPointReport> {
-  const before = findPowerPoints(root, songs);
+  const before = await findPowerPoints(root, songs);
   const failures = new Map<string, string>();
   for (const result of before.results) {
     if (result.status !== 'missing') continue;
@@ -405,7 +468,7 @@ export async function createMissingPowerPoints(
       failures.set(result.songId, error instanceof Error ? error.message : String(error));
     }
   }
-  const report = findPowerPoints(root, songs);
+  const report = await findPowerPoints(root, songs);
   for (const result of report.results) {
     const failure = failures.get(result.songId);
     if (result.status === 'missing' && failure !== undefined) result.error = failure;
