@@ -121,15 +121,19 @@ const screenshot = (name) =>
     join(root, 'build/smoke', name + '.png'),
     execFileSync('adb', ['-e', 'exec-out', 'screencap', '-p']),
   );
-const rotate = async (rotation) => {
-  // `settings put system user_rotation` is advisory on newer Android images and
-  // occasionally leaves CI in portrait. Lock through WindowManager, then wait for
-  // accessibility to report the requested orientation before measuring the song.
+// WindowManager keeps this request even when the emulator launcher stays in portrait.
+const lockRotation = (rotation) =>
   adb('shell', 'wm', 'user-rotation', 'lock', String(rotation));
-  await waitFor(
-    () => (hierarchyRotation(hierarchy()) === rotation ? true : null),
-    `screen rotation ${rotation}`,
-  );
+const waitForBandRotation = (rotation) =>
+  waitFor(() => {
+    const xml = hierarchy();
+    return (
+      xml.includes('package="com.worshiparchive.band"') && hierarchyRotation(xml) === rotation
+    );
+  }, `Band screen rotation ${rotation}`);
+const rotate = async (rotation) => {
+  lockRotation(rotation);
+  await waitForBandRotation(rotation);
 };
 const verifySongEnd = async (name, width, height) => {
   await waitFor(
@@ -203,9 +207,9 @@ try {
   );
 
   adb('shell', 'am', 'force-stop', 'com.worshiparchive.band');
-  await rotate(1);
-  await pause();
+  lockRotation(1);
   adb('shell', 'am', 'start', '-W', '-n', 'com.worshiparchive.band/.BandActivity');
+  await waitForBandRotation(1);
   await verifySongEnd('landscape-cold-start', 2000, 1200);
   await rotate(0);
   await verifySongEnd('portrait-after-landscape-start', 1200, 2000);
